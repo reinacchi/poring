@@ -8,11 +8,13 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["json", "trace-flow", "openapi", "websocket", "wasm"]
+default = ["json", "trace-flow", "openapi", "websocket", "tower", "wasm"]
 json = ["poring/json"]
 trace-flow = ["poring/trace-flow"]
 openapi = ["poring/openapi"]
 websocket = ["poring/websocket"]
+## The `tower` example (static files and middleware from tower-http).
+tower = ["poring/tower", "dep:tower-http"]
 ## The `wasm_live` example (Wasmtime, hot reload and the guest kit).
 wasm = ["poring/wasm", "poring/hot-reload", "poring/guest-kit"]
 
@@ -27,6 +29,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # Ticket generation in websocket_production (already in the lockfile via poring).
 getrandom = "0.4"
+tower-http = { version = "0.6", default-features = false, features = ["fs", "compression-gzip", "catch-panic"], optional = true }
 
 [[example]]
 name = "hello"
@@ -89,6 +92,12 @@ required-features = ["json"]
 [[example]]
 name = "rate_limits"
 path = "rate_limits.rs"
+
+[[example]]
+# Static files, response compression and panic handling with tower-http.
+name = "tower"
+path = "tower.rs"
+required-features = ["tower"]
 
 [[example]]
 name = "bench_server"

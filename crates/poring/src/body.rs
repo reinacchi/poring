@@ -12,15 +12,52 @@ use tokio::sync::mpsc;
 /// Boxed error type used by bodies.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
-/// Request body: either hyper's streaming body or an in-memory buffer (tests, Wasm).
+/// Request body: hyper's streaming body, an in-memory buffer (tests, Wasm) or a body
+/// wrapped by middleware.
+#[non_exhaustive]
 pub enum ReqBody {
     /// Streaming body from hyper.
     Incoming(hyper::body::Incoming),
     /// In-memory body.
     Full(Option<Bytes>),
+    /// Any other body. Create it with [`ReqBody::new`].
+    Boxed(BoxedBody),
+}
+
+/// A type-erased request body (see [`ReqBody::new`]).
+///
+/// The mutex only makes it `Sync`. Polling has exclusive access and never locks.
+pub struct BoxedBody(std::sync::Mutex<DynBody>);
+
+impl BoxedBody {
+    fn with<T>(&self, f: impl FnOnce(&DynBody) -> T) -> T {
+        f(&self.0.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+}
+
+/// Moves `value` out if it already is a `T`, so wrapping twice costs nothing.
+fn same<T: 'static, U: 'static>(value: U) -> Result<T, U> {
+    let mut value = Some(value);
+    match (&mut value as &mut dyn std::any::Any).downcast_mut::<Option<T>>() {
+        Some(v) => Ok(v.take().expect("just set")),
+        None => Err(value.expect("just set")),
+    }
 }
 
 impl ReqBody {
+    /// Wraps any `http_body::Body`. A `ReqBody` is returned as it is.
+    pub fn new<B>(b: B) -> Self
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        same(b).unwrap_or_else(|b| {
+            ReqBody::Boxed(BoxedBody(std::sync::Mutex::new(Box::pin(
+                b.map_err(Into::into),
+            ))))
+        })
+    }
+
     /// An empty body.
     pub fn empty() -> Self {
         ReqBody::Full(None)
@@ -42,6 +79,7 @@ impl fmt::Debug for ReqBody {
                 "ReqBody::Full({} bytes)",
                 b.as_ref().map_or(0, Bytes::len)
             ),
+            ReqBody::Boxed(_) => f.write_str("ReqBody::Boxed"),
         }
     }
 }
@@ -57,6 +95,10 @@ impl http_body::Body for ReqBody {
         match self.get_mut() {
             ReqBody::Incoming(b) => Pin::new(b).poll_frame(cx).map_err(Into::into),
             ReqBody::Full(b) => Poll::Ready(b.take().map(|d| Ok(Frame::data(d)))),
+            ReqBody::Boxed(b) => {
+                let body = b.0.get_mut().unwrap_or_else(|p| p.into_inner());
+                body.as_mut().poll_frame(cx)
+            }
         }
     }
 
@@ -64,6 +106,7 @@ impl http_body::Body for ReqBody {
         match self {
             ReqBody::Incoming(b) => b.is_end_stream(),
             ReqBody::Full(b) => b.is_none(),
+            ReqBody::Boxed(b) => b.with(|b| b.is_end_stream()),
         }
     }
 
@@ -71,6 +114,7 @@ impl http_body::Body for ReqBody {
         match self {
             ReqBody::Incoming(b) => b.size_hint(),
             ReqBody::Full(b) => SizeHint::with_exact(b.as_ref().map_or(0, |b| b.len() as u64)),
+            ReqBody::Boxed(b) => b.with(|b| b.size_hint()),
         }
     }
 }
@@ -92,7 +136,6 @@ pub enum CollectError {
 /// Collects a body into memory while enforcing `limit` *during* collection, so an
 /// oversized or lying `Content-Length` never causes an unbounded allocation.
 pub async fn collect_limited(body: ReqBody, limit: u64) -> Result<Bytes, CollectError> {
-    let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
     match body {
         ReqBody::Full(b) => {
             let b = b.unwrap_or_default();
@@ -102,19 +145,24 @@ pub async fn collect_limited(body: ReqBody, limit: u64) -> Result<Bytes, Collect
                 Ok(b)
             }
         }
-        ReqBody::Incoming(inc) => {
-            let limited = http_body_util::Limited::new(inc, limit_usize);
-            match limited.collect().await {
-                Ok(c) => Ok(c.to_bytes()),
-                Err(e) => {
-                    if e.is::<http_body_util::LengthLimitError>() {
-                        Err(CollectError::TooLarge { limit })
-                    } else {
-                        Err(CollectError::Read(e))
-                    }
-                }
-            }
+        ReqBody::Incoming(b) => collect_stream(b, limit).await,
+        b @ ReqBody::Boxed(_) => collect_stream(b, limit).await,
+    }
+}
+
+async fn collect_stream<B>(body: B, limit: u64) -> Result<Bytes, CollectError>
+where
+    B: http_body::Body<Data = Bytes>,
+    B::Error: Into<BoxError>,
+{
+    let max = usize::try_from(limit).unwrap_or(usize::MAX);
+    match http_body_util::Limited::new(body, max).collect().await {
+        Ok(c) => Ok(c.to_bytes()),
+        // Also raised by a stricter limit that middleware put around the body.
+        Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+            Err(CollectError::TooLarge { limit })
         }
+        Err(e) => Err(CollectError::Read(e)),
     }
 }
 
@@ -182,16 +230,16 @@ impl Body {
         }
     }
 
-    /// Wraps any `http_body::Body`.
+    /// Wraps any `http_body::Body`. A `Body` is returned as it is.
     pub fn wrap<B>(b: B) -> Self
     where
         B: http_body::Body<Data = Bytes> + Send + 'static,
         B::Error: Into<BoxError>,
     {
-        Body {
+        same(b).unwrap_or_else(|b: B| Body {
             inner: Inner::Boxed(Box::pin(b.map_err(Into::into))),
             on_done: None,
-        }
+        })
     }
 
     /// A streaming body fed through a bounded channel of `capacity` chunks. Sending

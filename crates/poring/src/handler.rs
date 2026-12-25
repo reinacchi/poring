@@ -217,6 +217,106 @@ macro_rules! route_methods {
                 handler,
             ))
         }
+
+        /// Serves `path` for `method` with a Tower service. The service sees the request URI
+        /// unchanged and runs only after the route's policy was enforced. `GET` also serves
+        /// `HEAD`. See [`crate::tower`].
+        #[cfg(feature = "tower")]
+        #[track_caller]
+        pub fn route_service<T, B>(
+            self,
+            method: $crate::descriptor::Method,
+            path: &str,
+            service: T,
+        ) -> Self
+        where
+            T: tower_service::Service<
+                    http::Request<$crate::body::ReqBody>,
+                    Response = http::Response<B>,
+                > + Clone
+                + Send
+                + Sync
+                + 'static,
+            T::Error: Into<$crate::body::BoxError>,
+            T::Future: Send + 'static,
+            B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+            B::Error: Into<$crate::body::BoxError>,
+        {
+            self.push_route($crate::handler::NativeRoute::service(
+                method, path, None, service, false,
+            ))
+        }
+
+        /// Serves `prefix` and everything below it with a Tower service, such as
+        /// `ServeDir` from `tower-http` or an Axum router. The prefix is removed from the
+        /// URI the service sees. More specific routes win, so mounting at `/` handles
+        /// whatever no other route matches.
+        ///
+        /// Registers `GET` (which also serves `HEAD`), `POST`, `PUT`, `PATCH` and `DELETE`
+        /// routes that inherit the app and group policies. Use `nest_service_with` for
+        /// other methods or a policy of their own. See [`crate::tower`].
+        #[cfg(feature = "tower")]
+        #[track_caller]
+        pub fn nest_service<T, B>(self, prefix: &str, service: T) -> Self
+        where
+            T: tower_service::Service<
+                    http::Request<$crate::body::ReqBody>,
+                    Response = http::Response<B>,
+                > + Clone
+                + Send
+                + Sync
+                + 'static,
+            T::Error: Into<$crate::body::BoxError>,
+            T::Future: Send + 'static,
+            B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+            B::Error: Into<$crate::body::BoxError>,
+        {
+            use $crate::descriptor::Method::{Delete, Get, Patch, Post, Put};
+            self.nest_service_with(
+                &[Get, Post, Put, Patch, Delete],
+                prefix,
+                $crate::policy::Policy::new(),
+                service,
+            )
+        }
+
+        /// Like `nest_service`, for the given methods and with a policy merged after the
+        /// app and group policies.
+        #[cfg(feature = "tower")]
+        #[track_caller]
+        pub fn nest_service_with<T, B>(
+            mut self,
+            methods: &[$crate::descriptor::Method],
+            prefix: &str,
+            policy: $crate::policy::Policy,
+            service: T,
+        ) -> Self
+        where
+            T: tower_service::Service<
+                    http::Request<$crate::body::ReqBody>,
+                    Response = http::Response<B>,
+                > + Clone
+                + Send
+                + Sync
+                + 'static,
+            T::Error: Into<$crate::body::BoxError>,
+            T::Future: Send + 'static,
+            B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+            B::Error: Into<$crate::body::BoxError>,
+        {
+            let prefix = if prefix == "/" { "" } else { prefix };
+            let path = format!("{prefix}/{{*{}}}", $crate::tower::REST);
+            for method in methods {
+                self = self.push_route($crate::handler::NativeRoute::service(
+                    *method,
+                    &path,
+                    Some(policy.clone()),
+                    service.clone(),
+                    true,
+                ));
+            }
+            self
+        }
     };
 }
 pub(crate) use route_methods;
@@ -488,6 +588,10 @@ pub(crate) struct NativeRoute<S> {
     pub(crate) responses: fn(&mut SchemaRegistry) -> Vec<ResponseDoc>,
     pub(crate) source: SourceLoc,
     pub(crate) handler: Box<dyn ErasedHandler<S>>,
+    /// A mounted Tower service.
+    pub(crate) service: bool,
+    /// A service mounted under a prefix: also serves the mount point itself.
+    pub(crate) nested: bool,
 }
 
 impl<S: 'static> NativeRoute<S> {
@@ -519,6 +623,41 @@ impl<S: 'static> NativeRoute<S> {
                 line: loc.line(),
             },
             handler: Box::new(Erased(handler, PhantomData)),
+            service: false,
+            nested: false,
+        }
+    }
+
+    #[cfg(feature = "tower")]
+    #[track_caller]
+    pub(crate) fn service<T>(
+        method: Method,
+        path: &str,
+        policy: Option<Policy>,
+        service: T,
+        nested: bool,
+    ) -> Self
+    where
+        crate::tower::ServiceHandler<T>: ErasedHandler<S> + 'static,
+    {
+        let loc = std::panic::Location::caller();
+        NativeRoute {
+            method,
+            path: path.to_owned(),
+            policy,
+            name: pretty_type_name(std::any::type_name::<T>()),
+            extractors: Vec::new(),
+            // Never for GET and HEAD, whose bodies have no meaning (they are passed on,
+            // within the body limit, but the route is not body-reading).
+            reads_body: !matches!(method, Method::Get | Method::Head),
+            responses: |_| Vec::new(),
+            source: SourceLoc {
+                file: loc.file().replace('\\', "/"),
+                line: loc.line(),
+            },
+            handler: Box::new(crate::tower::ServiceHandler { service, nested }),
+            service: true,
+            nested,
         }
     }
 }

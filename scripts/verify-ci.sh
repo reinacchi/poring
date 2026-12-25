@@ -45,6 +45,7 @@ FEATURE_MATRIX=(
   "--no-default-features --features websocket"
   "--no-default-features --features multipart"
   "--no-default-features --features tls-rustls"
+  "--no-default-features --features tower"
   "--no-default-features --features websocket,http2"
   "--no-default-features --features websocket,multipart"
   "--no-default-features --features websocket,multipart,http2"
@@ -57,6 +58,7 @@ ISOLATED_TESTS=(
   "json,openapi,trace-flow"
   "websocket"
   "multipart"
+  "tower"
   "websocket,http2"
   "websocket,tls"
   "websocket,http2,tls"
@@ -127,13 +129,13 @@ in_list() {
 
 t_lint() {
   c fmt --all -- --check
-  c clippy --locked -p poring --all-targets --features websocket,multipart,http2,tls-rustls -- -D warnings
+  c clippy --locked -p poring --all-targets --features websocket,multipart,http2,tls-rustls,tower -- -D warnings
   c clippy --locked -p poring --all-targets --no-default-features -- -D warnings
   c clippy --locked -p poring --all-targets --no-default-features --features websocket -- -D warnings
   c clippy --locked -p poring-macros --all-targets -- -D warnings
   c clippy --locked -p poring-tests --all-targets --no-default-features --features full,http2,tls -- -D warnings
   c clippy --locked -p poring-tests --all-targets --no-default-features -- -D warnings
-  c clippy --locked -p poring-examples --all-targets --no-default-features --features json,trace-flow,openapi,websocket -- -D warnings
+  c clippy --locked -p poring-examples --all-targets --no-default-features --features json,trace-flow,openapi,websocket,tower -- -D warnings
 }
 
 t_core() {
@@ -141,7 +143,7 @@ t_core() {
   # ignored ws_h2 test drives an independent Node.js HTTP/2 client.
   need node "install Node.js 22"
   need tsc "npm install -g typescript@7.0.2"
-  c test --locked -p poring --features websocket,multipart,http2,tls-rustls
+  c test --locked -p poring --features websocket,multipart,http2,tls-rustls,tower
   c test --locked -p poring-macros
   CI="${CI:-1}" c test --locked -p poring-tests --no-default-features --features full,http2,tls
   c test --locked -p poring-tests --no-default-features --features websocket,http2 --test ws_h2 -- --ignored
@@ -186,12 +188,13 @@ t_examples() {
   c check --locked -p poring-examples --examples --no-default-features
   c check --locked -p poring-examples --examples --no-default-features --features json
   c check --locked -p poring-examples --examples --no-default-features --features websocket
-  c check --locked -p poring-examples --examples --no-default-features --features json,trace-flow,openapi,websocket
+  c check --locked -p poring-examples --examples --no-default-features --features tower
+  c check --locked -p poring-examples --examples --no-default-features --features json,trace-flow,openapi,websocket,tower
 }
 
 t_docs() {
   RUSTDOCFLAGS="-D warnings" c doc --locked --no-deps -p poring -p poring-macros \
-    --features poring/websocket,poring/multipart,poring/http2,poring/tls-rustls
+    --features poring/websocket,poring/multipart,poring/http2,poring/tls-rustls,poring/tower
 }
 
 wasm_features_one() {

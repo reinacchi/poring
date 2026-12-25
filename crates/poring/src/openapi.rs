@@ -97,6 +97,9 @@ pub(crate) fn document(info: &Info, manifest: &Manifest, docs: &[RouteDoc]) -> V
     let mut op_ids: BTreeMap<String, usize> = BTreeMap::new();
     let mut uses_bearer = false;
     for (entry, d) in manifest.routes.iter().zip(docs) {
+        if d.opaque {
+            continue;
+        }
         let params_names: Vec<&str> = d.params.iter().map(String::as_str).collect();
         let mut op = Map::new();
         let base_id = d.name.clone();

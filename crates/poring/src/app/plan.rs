@@ -64,6 +64,8 @@ pub(crate) struct RouteDoc {
     pub(crate) params: Vec<String>,
     pub(crate) extractors: Vec<ExtractorDesc>,
     pub(crate) responses: Option<ResponseFn>,
+    /// The contract is unknown (mounted Tower services): left out of OpenAPI.
+    pub(crate) opaque: bool,
 }
 
 fn hook_entries<'n>(names: impl IntoIterator<Item = &'n str>, scope: &str) -> Vec<HookEntry> {
@@ -210,6 +212,7 @@ fn runtime(
         checks,
         target,
         rate,
+        aliases: Vec::new(),
     }
 }
 
@@ -310,6 +313,7 @@ pub(super) fn plan<A: AppSpec>(
             params: d.params.iter().map(|p| (*p).to_owned()).collect(),
             extractors: d.extractors.to_vec(),
             responses: Some(d.response),
+            opaque: false,
         });
         let target = Target::Static(i as u16);
         routes.push(runtime(id, i as u32, d.method, path, policy, target, rate));
@@ -425,10 +429,18 @@ pub(super) fn plan<A: AppSpec>(
             params,
             extractors: r.extractors,
             responses: Some(r.responses),
+            opaque: r.service,
         });
         let target = Target::Native(native_rt.len() as u32);
         let index = routes.len() as u32;
-        routes.push(runtime(id, index, r.method, path, policy, target, rate));
+        let aliases = if r.nested {
+            crate::router::mount_points(&path)
+        } else {
+            Vec::new()
+        };
+        let mut route = runtime(id, index, r.method, path, policy, target, rate);
+        route.aliases = aliases;
+        routes.push(route);
         native_rt.push(NativeRuntime {
             handler: r.handler,
             group: gi,
@@ -481,6 +493,7 @@ pub(super) fn plan<A: AppSpec>(
                 .unwrap_or_default(),
             extractors: Vec::new(),
             responses: None,
+            opaque: false,
         });
         let index = routes.len() as u32;
         let target = Target::Dynamic(dr.endpoint);

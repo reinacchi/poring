@@ -599,7 +599,11 @@ impl<A: AppSpec> AppInner<A> {
         }
         if f.is_head {
             // RFC 9110: HEAD carries the GET headers (including Content-Length) without a body.
-            if let Some(len) = res.body().exact_len() {
+            // A mounted service may answer HEAD itself: its body is empty and its
+            // Content-Length already is the one of the GET response.
+            if !res.headers().contains_key(http::header::CONTENT_LENGTH)
+                && let Some(len) = res.body().exact_len()
+            {
                 res.headers_mut()
                     .insert(http::header::CONTENT_LENGTH, HeaderValue::from(len));
             }
@@ -650,6 +654,41 @@ impl<A: AppSpec> AppInner<A> {
             status = status.as_u16(),
             elapsed_us = f.start.elapsed().as_micros() as u64,
         );
+        res
+    }
+}
+
+#[cfg(feature = "tower")]
+impl<A: AppSpec> crate::tower::Dispatch for AppInner<A> {
+    fn dispatch(
+        self: Arc<Self>,
+        req: Request<ReqBody>,
+    ) -> crate::dynamic::BoxFuture<'static, Response> {
+        Box::pin(async move {
+            let peer = crate::tower::peer(&req);
+            self.handle(req, peer).await
+        })
+    }
+}
+
+#[cfg(feature = "tower")]
+impl<A: AppSpec> AppInner<A> {
+    /// Completes a response that passed through Tower layers. One that a layer produced
+    /// itself did not go through [`finish`](Self::finish): it still gets the error mapping
+    /// (if the layer failed) and the security headers.
+    pub(super) fn finish_layered(&self, mut res: Response) -> Response {
+        if let Some(m) = &self.error_mapper
+            && let Some(fe) = res.extensions().get::<FrameworkError>().cloned()
+            && fe.code == crate::tower::MIDDLEWARE_ERROR
+        {
+            res = m(&fe, res);
+        }
+        let headers = res.headers_mut();
+        for (k, v) in &self.security_headers.0 {
+            if !headers.contains_key(k) {
+                headers.insert(k.clone(), v.clone());
+            }
+        }
         res
     }
 }

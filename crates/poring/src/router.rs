@@ -90,6 +90,9 @@ pub struct RouteRuntime {
     pub target: Target,
     /// Rate limits resolved at startup (`None` when the route is not rate limited).
     pub(crate) rate: Option<crate::policy::rate_limit::RouteRate>,
+    /// Further paths served by this route (the mount point of a nested service, which its
+    /// catch-all does not match). They have no parameters.
+    pub(crate) aliases: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -142,18 +145,20 @@ impl Router {
         // Preserve registration order for deterministic conflict reporting.
         let mut order: Vec<&str> = Vec::new();
         for r in routes {
-            let e = by_path.entry(&r.path).or_insert_with(|| {
-                order.push(&r.path);
-                [None; 7]
-            });
-            let slot = &mut e[r.method.index()];
-            if slot.is_some() {
-                return Err(RouterError::Duplicate {
-                    method: r.method.as_str(),
-                    path: r.path.clone(),
+            for path in std::iter::once(&r.path).chain(&r.aliases) {
+                let e = by_path.entry(path).or_insert_with(|| {
+                    order.push(path);
+                    [None; 7]
                 });
+                let slot = &mut e[r.method.index()];
+                if slot.is_some() {
+                    return Err(RouterError::Duplicate {
+                        method: r.method.as_str(),
+                        path: path.clone(),
+                    });
+                }
+                *slot = Some(r.index);
             }
-            *slot = Some(r.index);
         }
         let mut inner = matchit::Router::new();
         for path in order {
@@ -324,6 +329,17 @@ pub fn canonicalise(path: &str) -> Result<(String, Vec<String>), String> {
         ));
     }
     Ok((out, params))
+}
+
+/// The paths of a nested service's mount point: `/static/{*path}` is mounted at `/static`
+/// and `/static/`, and `/{*path}` at `/`.
+pub(crate) fn mount_points(catch_all: &str) -> Vec<String> {
+    let base = catch_all.rfind("/{*").map_or("", |i| &catch_all[..i]);
+    if base.is_empty() {
+        vec!["/".to_owned()]
+    } else {
+        vec![base.to_owned(), format!("{base}/")]
+    }
 }
 
 /// Validates a static group prefix (the rules `poring_app!` applies to `group(..)`).

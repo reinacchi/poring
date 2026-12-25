@@ -38,6 +38,8 @@ guest-kit = ["wasm", "dep:wat", "dep:wit-component", "dep:wit-parser"]
 ## Native TLS (HTTPS/WSS) with rustls and the ring crypto provider: `poring::tls`,
 ## `App::bind_tls`, `App::serve_tls`. ALPN offers `h2` too when `http2` is enabled.
 tls-rustls = ["dep:tokio-rustls"]
+## Tower interoperability: `.layer(..)`, `.nest_service(..)`, `App` as a `Service`.
+tower = ["dep:tower-layer", "dep:tower-service"]
 ## The `cargo-poring` command-line tool.
 cli = ["wasm", "hot-reload", "guest-kit", "dep:tracing-subscriber"]
 
@@ -71,6 +73,8 @@ smallvec = "1"
 tokio-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
 data-encoding = { version = "2.6", optional = true }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12", "logging"] }
+tower-layer = { version = "0.3", optional = true }
+tower-service = { version = "0.3", optional = true }
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["sink", "std"] }
 multer = { version = "3", optional = true }
 wasmtime = { version = "50.0.5", optional = true, default-features = false, features = ["runtime", "cranelift", "component-model", "std", "anyhow", "parallel-compilation"] }

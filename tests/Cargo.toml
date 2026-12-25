@@ -13,12 +13,13 @@ default = ["full", "wasm-guests"]
 ## All lightweight Poring features the integration tests exercise. CI runs
 ## `--no-default-features --features full` (no Wasm toolchain needed), and single features
 ## with `--no-default-features --features <name>` to prove they work in isolation.
-full = ["json", "trace-flow", "openapi", "websocket", "multipart"]
+full = ["json", "trace-flow", "openapi", "websocket", "multipart", "tower"]
 json = ["poring/json"]
 trace-flow = ["poring/trace-flow"]
 openapi = ["poring/openapi"]
 websocket = ["poring/websocket"]
 multipart = ["poring/multipart"]
+tower = ["poring/tower"]
 ## Wasm guest, sandbox and hot-reload tests (Wasmtime and the guest kit).
 wasm-guests = ["json", "poring/wasm", "poring/hot-reload", "poring/guest-kit"]
 ## HTTP/2 server tests (RFC 8441 WebSockets).
@@ -50,6 +51,8 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tempfile = "3"
 dhat = "0.3"
+tower = { version = "0.5", default-features = false, features = ["util", "limit", "load-shed", "timeout"] }
+tower-http = { version = "0.6", default-features = false, features = ["fs", "compression-gzip", "catch-panic", "limit", "set-header"] }
 rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
@@ -156,6 +159,12 @@ required-features = ["json", "websocket"]
 [[test]]
 # HTTP/1.1 always. The HTTP/2, TLS and WebSocket cases run when those features are on.
 name = "shutdown"
+
+[[test]]
+# Tower layers and mounted services. The OpenAPI and WebSocket cases run when those features
+# are on.
+name = "tower"
+required-features = ["tower"]
 
 [[test]]
 name = "ws_api"

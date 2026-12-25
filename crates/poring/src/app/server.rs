@@ -304,11 +304,7 @@ async fn serve_conn<A: AppSpec, S>(
             request_id = tracing::field::Empty,
         );
         let handle = async move {
-            Ok::<_, Infallible>(
-                app.inner
-                    .handle(req.map(ReqBody::Incoming), Some(peer))
-                    .await,
-            )
+            Ok::<_, Infallible>(app.handle(req.map(ReqBody::Incoming), Some(peer)).await)
         };
         // The request future is several KiB. HTTP/1.1 polls it in place, but every HTTP/2
         // stream moves it through hyper, the executor and the spawned task, so there it is

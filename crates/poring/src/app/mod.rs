@@ -324,6 +324,8 @@ pub(crate) struct BuilderConfig<S> {
     pub(crate) legacy_forwarded_for: bool,
     pub(crate) rate_limit_ceiling: Option<RateLimit>,
     pub(crate) ws_origins: crate::policy::WsOrigins,
+    #[cfg(feature = "tower")]
+    pub(crate) layers: Vec<crate::tower::AddLayer>,
 }
 
 impl<S> Default for BuilderConfig<S> {
@@ -342,6 +344,8 @@ impl<S> Default for BuilderConfig<S> {
             legacy_forwarded_for: false,
             rate_limit_ceiling: None,
             ws_origins: crate::policy::WsOrigins::new(),
+            #[cfg(feature = "tower")]
+            layers: Vec::new(),
         }
     }
 }
@@ -447,6 +451,59 @@ macro_rules! config_methods {
         /// Registers a dynamic (runtime-validated, not compile-time-verified) route.
         pub fn mount_dynamic(mut self, route: $crate::dynamic::DynamicRoute) -> Self {
             self.cfg.dynamic.push(route);
+            self
+        }
+
+        /// Wraps the whole app in a Tower layer (compression, tracing, panic handling, ..).
+        /// The layer added last sees the request first. Layers run before routing and
+        /// cannot bypass route policies. A failing layer is answered with `500`: see
+        /// `layer_with_errors` and [`crate::tower`].
+        #[cfg(feature = "tower")]
+        pub fn layer<L, B>(mut self, layer: L) -> Self
+        where
+            L: tower_layer::Layer<$crate::tower::PoringService> + Send + Sync + 'static,
+            L::Service: tower_service::Service<
+                    http::Request<$crate::body::ReqBody>,
+                    Response = http::Response<B>,
+                > + Clone + Send + Sync + 'static,
+            <L::Service as tower_service::Service<http::Request<$crate::body::ReqBody>>>::Error:
+                Into<$crate::body::BoxError>,
+            <L::Service as tower_service::Service<http::Request<$crate::body::ReqBody>>>::Future:
+                Send + 'static,
+            B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+            B::Error: Into<$crate::body::BoxError>,
+        {
+            let layer = $crate::tower::add_layer(layer, $crate::tower::middleware_error);
+            self.cfg.layers.push(layer);
+            self
+        }
+
+        /// Like `layer`, for middleware that can fail (timeouts, load shedding): `on_error`
+        /// turns its error into a response.
+        #[cfg(feature = "tower")]
+        pub fn layer_with_errors<L, B, R>(
+            mut self,
+            layer: L,
+            on_error: impl Fn($crate::body::BoxError) -> R + Send + Sync + 'static,
+        ) -> Self
+        where
+            L: tower_layer::Layer<$crate::tower::PoringService> + Send + Sync + 'static,
+            L::Service: tower_service::Service<
+                    http::Request<$crate::body::ReqBody>,
+                    Response = http::Response<B>,
+                > + Clone + Send + Sync + 'static,
+            <L::Service as tower_service::Service<http::Request<$crate::body::ReqBody>>>::Error:
+                Into<$crate::body::BoxError>,
+            <L::Service as tower_service::Service<http::Request<$crate::body::ReqBody>>>::Future:
+                Send + 'static,
+            B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+            B::Error: Into<$crate::body::BoxError>,
+            R: $crate::response::IntoResponse,
+        {
+            let layer = $crate::tower::add_layer(layer, move |e| {
+                $crate::response::IntoResponse::into_response(on_error(e))
+            });
+            self.cfg.layers.push(layer);
             self
         }
     };
@@ -612,12 +669,17 @@ impl<A: AppSpec, St, Au> Builder<A, St, Au> {
 /// A built, immutable Poring application.
 pub struct App<A: AppSpec> {
     inner: Arc<AppInner<A>>,
+    /// The app wrapped in its Tower layers, if it has any.
+    #[cfg(feature = "tower")]
+    layered: Option<crate::tower::PoringService>,
 }
 
 impl<A: AppSpec> Clone for App<A> {
     fn clone(&self) -> Self {
         App {
             inner: self.inner.clone(),
+            #[cfg(feature = "tower")]
+            layered: self.layered.clone(),
         }
     }
 }
@@ -688,7 +750,7 @@ impl<A: AppSpec> App<A> {
                 None => None,
             });
         }
-        Ok(App {
+        let app = App {
             inner: Arc::new(AppInner {
                 state,
                 auth,
@@ -722,7 +784,19 @@ impl<A: AppSpec> App<A> {
                 ws_counters: Default::default(),
                 manifest_base: planned.manifest,
             }),
-        })
+            #[cfg(feature = "tower")]
+            layered: None,
+        };
+        #[cfg(feature = "tower")]
+        let app = {
+            let mut app = app;
+            if !cfg.layers.is_empty() {
+                let base = crate::tower::PoringService(app.inner.clone());
+                app.layered = Some(cfg.layers.into_iter().fold(base, |s, add| add(s)));
+            }
+            app
+        };
+        Ok(app)
     }
 
     /// A snapshot of this app's WebSocket counters, summed over every listener serving it
@@ -777,6 +851,17 @@ impl<A: AppSpec> App<A> {
 
     /// Handles one request in-process (used by the server and by tests).
     pub async fn handle(&self, req: Request<ReqBody>, peer: Option<SocketAddr>) -> Response {
+        #[cfg(feature = "tower")]
+        if let Some(service) = &self.layered {
+            let mut req = req;
+            // Only this server's word counts, not a stale extension.
+            req.extensions_mut().remove::<crate::tower::PeerAddr>();
+            if let Some(peer) = peer {
+                req.extensions_mut().insert(crate::tower::PeerAddr(peer));
+            }
+            let res = service.0.clone().dispatch(req).await;
+            return self.inner.finish_layered(res);
+        }
         self.inner.handle(req, peer).await
     }
 }

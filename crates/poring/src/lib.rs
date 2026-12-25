@@ -44,7 +44,8 @@
 //!
 //! Every request is enforced at runtime (authentication, authorisation, CSRF, CORS, rate
 //! limits, body limits and timeouts), whichever API declared the route. Static flow
-//! graphs (Mermaid, DOT, JSON) and runtime traces share node IDs. With the `wasm` and
+//! graphs (Mermaid, DOT, JSON) and runtime traces share node IDs. The `tower` feature adds
+//! Tower middleware and services, such as compression and static files from `tower-http`. With the `wasm` and
 //! `hot-reload` features, sandboxed WebAssembly guests can be served behind the same
 //! pipeline and swapped while the host keeps running.
 #![forbid(unsafe_code)]
@@ -71,6 +72,8 @@ pub mod schema;
 pub mod testing;
 #[cfg(feature = "tls-rustls")]
 pub mod tls;
+#[cfg(feature = "tower")]
+pub mod tower;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 #[cfg(feature = "websocket")]
