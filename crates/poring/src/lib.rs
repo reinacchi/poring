@@ -63,6 +63,7 @@ pub mod extract;
 pub mod flow;
 pub mod fluent;
 pub mod handler;
+pub mod middleware;
 #[cfg(feature = "openapi")]
 pub mod openapi;
 pub mod policy;
@@ -109,6 +110,7 @@ pub mod prelude {
         Header, Path, Principal, Query, State,
     };
     pub use crate::fluent::Poring;
+    pub use crate::middleware::Next;
     pub use crate::policy::{
         AuthError, AuthRequest, Authenticator, Cors, Credential, Identity, Policy, RateKey,
         RateLimit, RateLimitStatus, RateScope, WsOrigins,

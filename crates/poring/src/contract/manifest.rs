@@ -61,6 +61,9 @@ pub struct HookSet {
     pub before: Vec<HookEntry>,
     /// Hooks that run after the handler produced a response.
     pub after: Vec<HookEntry>,
+    /// Async middleware around the handler, outermost first. Runs inside the hooks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub middleware: Vec<HookEntry>,
 }
 
 /// A named hook and the scope it was declared at.

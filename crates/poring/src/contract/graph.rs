@@ -42,6 +42,8 @@ pub mod stage {
     pub const BODY_GATE: &str = "body_gate";
     /// Before hook `before.<i>`.
     pub const BEFORE: &str = "before";
+    /// Fluent middleware `middleware.<i>`.
+    pub const MIDDLEWARE: &str = "middleware";
     /// Extractor `extract.<i>`.
     pub const EXTRACT: &str = "extract";
     /// Declarative validation of extractor `validate.<i>`.
@@ -56,7 +58,7 @@ pub mod stage {
     pub const AFTER: &str = "after";
     /// Response mapping / serialisation.
     pub const RESPOND: &str = "respond";
-    /// Before hook returned an early response.
+    /// A before hook or middleware returned an early response.
     pub const SHORT_CIRCUIT: &str = "short_circuit";
     /// Extractor rejected the request (400/415/422...).
     pub const REJECT: &str = "reject";
@@ -415,12 +417,17 @@ fn add_route(b: &mut Builder, r: &RouteEntry, matcher: &str, send: &str) {
         id(&format!("{}.0", stage::AFTER))
     };
 
-    if !r.hooks.before.is_empty() {
+    let early = !r.hooks.before.is_empty() || !r.hooks.middleware.is_empty();
+    if early {
         let sc = b.node(
             id(stage::SHORT_CIRCUIT),
             Some(rid),
             NodeKind::Branch,
-            "early response from hook".into(),
+            if r.hooks.middleware.is_empty() {
+                "early response from hook".into()
+            } else {
+                "early response from hook or middleware".into()
+            },
         );
         for (i, h) in r.hooks.before.iter().enumerate() {
             let n = b.node(
@@ -431,6 +438,18 @@ fn add_route(b: &mut Builder, r: &RouteEntry, matcher: &str, send: &str) {
             );
             step(b, &mut prev, n.clone(), &mut first);
             b.edge(&n, &sc, EdgeKind::ShortCircuit, Some("Err/early return"));
+        }
+        // Drawn on the way in. On the way out middleware runs between the handler and the
+        // after hooks.
+        for (i, h) in r.hooks.middleware.iter().enumerate() {
+            let n = b.node(
+                id(&format!("{}.{i}", stage::MIDDLEWARE)),
+                Some(rid),
+                NodeKind::Hook,
+                format!("middleware[{}] {}", h.scope, h.name),
+            );
+            step(b, &mut prev, n.clone(), &mut first);
+            b.edge(&n, &sc, EdgeKind::ShortCircuit, Some("no next.run()"));
         }
         // An early response still flows through after hooks.
         b.edge(&sc, &after_entry, EdgeKind::Next, None);
@@ -504,6 +523,10 @@ fn add_route(b: &mut Builder, r: &RouteEntry, matcher: &str, send: &str) {
             format!("declared: {a}"),
         );
         b.edge(&handler, &n, EdgeKind::Declared, Some("declares"));
+    }
+    if !r.hooks.middleware.is_empty() {
+        let sc = id(stage::SHORT_CIRCUIT);
+        b.edge(&handler, &sc, EdgeKind::ShortCircuit, Some("cancelled"));
     }
     if r.policy.timeout_ms.is_some() {
         deny(b, &handler, "503", "timeout");

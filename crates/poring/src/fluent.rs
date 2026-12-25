@@ -199,6 +199,34 @@ impl<S: Send + Sync + 'static, Au: Authenticator> Poring<S, Au> {
         self
     }
 
+    /// Adds async middleware around the handler of every fluent route and mounted service:
+    /// an `async` function taking extractors and [`Next`](crate::middleware::Next). It runs
+    /// after the route's policy and all before hooks. The first one added is the outermost.
+    /// See [`crate::middleware`].
+    ///
+    /// ```
+    /// # use poring::prelude::*;
+    /// # let _ =
+    /// Poring::new()
+    ///     .middleware(|method: http::Method, next: Next| async move {
+    ///         let res = next.run().await;
+    ///         println!("{method} -> {}", res.status());
+    ///         res
+    ///     })
+    ///     .get("/", || async { "Hello!" })
+    /// # ;
+    /// # use poring::http;
+    /// ```
+    pub fn middleware<M, Args>(mut self, middleware: M) -> Self
+    where
+        M: crate::middleware::Middleware<Args, S>,
+        Args: 'static,
+    {
+        let entry = crate::middleware::Entry::new(middleware);
+        self.cfg.native.hooks.middleware.push(entry);
+        self
+    }
+
     /// Registers routes under a static `prefix` with their own policy and hooks:
     /// `.group("/api", |api| api.get("/ping", || async { "pong" }))`.
     #[track_caller]

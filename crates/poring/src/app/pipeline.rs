@@ -278,7 +278,8 @@ impl<A: AppSpec> AppInner<A> {
         self.finish(res, finish)
     }
 
-    /// Runs a fluent route: global, app-level and group before hooks, the handler, then
+    /// Runs a fluent route: global, app-level and group before hooks, the handler (inside
+    /// app-level, then group middleware), then
     /// group, app-level and global after hooks (the same order as macro routes). After hooks
     /// also run when a before hook short-circuits.
     async fn call_native(&self, i: u32, cx: &mut Ctx<'_, A::State>) -> Response {
@@ -298,7 +299,20 @@ impl<A: AppSpec> AppInner<A> {
             {
                 break 'run r;
             }
-            entry.handler.call(cx).await
+            let handler = entry.handler.as_ref();
+            let app = self.native_hooks.middleware.as_slice();
+            let inner = group.map_or(&[][..], |g| g.middleware.as_slice());
+            if app.is_empty() && inner.is_empty() {
+                handler.call(cx).await
+            } else {
+                let chain = crate::middleware::Rest {
+                    app,
+                    group: inner,
+                    handler,
+                    index: 0,
+                };
+                chain.run(cx).await
+            }
         };
         if let Some(g) = group {
             g.run_after(cx, &mut res);

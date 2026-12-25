@@ -359,7 +359,7 @@ pub trait Handler<Args, S>: Send + Sync + 'static {
     ) -> impl Future<Output = Response> + Send + 'c;
 }
 
-fn desc<T: ExtractorMeta>() -> ExtractorDesc {
+pub(crate) fn desc<T: ExtractorMeta>() -> ExtractorDesc {
     ExtractorDesc {
         kind: T::KIND,
         ty: std::any::type_name::<T>(),
@@ -516,6 +516,7 @@ pub(crate) type AfterFn<S> =
 pub(crate) struct Hooks<S> {
     pub(crate) before: Vec<(String, BeforeFn<S>)>,
     pub(crate) after: Vec<(String, AfterFn<S>)>,
+    pub(crate) middleware: Vec<crate::middleware::Entry<S>>,
 }
 
 impl<S> Default for Hooks<S> {
@@ -523,6 +524,7 @@ impl<S> Default for Hooks<S> {
         Hooks {
             before: Vec::new(),
             after: Vec::new(),
+            middleware: Vec::new(),
         }
     }
 }
@@ -547,6 +549,14 @@ impl<S> Hooks<S> {
     {
         let name = hook_name::<F>("after");
         self.after.push((name, Box::new(f)));
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.before.is_empty() && self.after.is_empty() && self.middleware.is_empty()
+    }
+
+    pub(crate) fn middleware_names(&self) -> impl Iterator<Item = &str> {
+        self.middleware.iter().map(|m| m.name.as_str())
     }
 
     pub(crate) fn before_names(&self) -> impl Iterator<Item = &str> {
@@ -729,6 +739,18 @@ impl<S: Send + Sync + 'static> Group<S> {
         self
     }
 
+    /// Adds async middleware around the handlers of this group, inside the app's
+    /// middleware. The first one added is the outermost. See [`crate::middleware`].
+    pub fn middleware<M, Args>(mut self, middleware: M) -> Self
+    where
+        M: crate::middleware::Middleware<Args, S>,
+        Args: 'static,
+    {
+        let entry = crate::middleware::Entry::new(middleware);
+        self.hooks.middleware.push(entry);
+        self
+    }
+
     fn push_route(mut self, route: NativeRoute<S>) -> Self {
         self.routes.push(route);
         self
@@ -767,10 +789,7 @@ impl<S> Default for NativeSet<S> {
 
 impl<S> NativeSet<S> {
     pub(crate) fn is_empty(&self) -> bool {
-        self.routes.is_empty()
-            && self.groups.is_empty()
-            && self.hooks.before.is_empty()
-            && self.hooks.after.is_empty()
+        self.routes.is_empty() && self.groups.is_empty() && self.hooks.is_empty()
     }
 
     pub(crate) fn add_group(&mut self, g: Group<S>) {
@@ -817,7 +836,7 @@ pub(crate) fn pretty_type_name(full: &str) -> String {
     out
 }
 
-fn hook_name<F>(kind: &str) -> String {
+pub(crate) fn hook_name<F>(kind: &str) -> String {
     let pretty = pretty_type_name(std::any::type_name::<F>());
     if pretty.contains("closure") {
         format!("{kind} closure")

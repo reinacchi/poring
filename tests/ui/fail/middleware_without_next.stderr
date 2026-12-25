@@ -1,0 +1,19 @@
+error[E0277]: `fn(poring::HeaderMap) -> impl Future<Output = &'static str> {forgot_next}` is not a Poring middleware for app state `()`
+ --> ui/fail/middleware_without_next.rs:8:38
+  |
+8 |     let _ = Poring::new().middleware(forgot_next);
+  |                           ---------- ^^^^^^^^^^^ not a valid middleware
+  |                           |
+  |                           required by a bound introduced by this call
+  |
+  = help: the trait `poring::middleware::Middleware<_, ()>` is not implemented for fn item `fn(poring::HeaderMap) -> impl Future<Output = &'static str> {forgot_next}`
+  = note: a middleware is an `async fn` or a closure returning a `Send` future; it takes up to 8 extractors (each implementing `FromRequest<()>`), then `Next` as the last argument, and its output implements `IntoResponse`
+  = note: `State<T>` needs the app state to provide `T`: call `.state(..)` (or `Poring::with_state`) before adding middleware
+note: required by a bound in `poring::Poring::<S, Au>::middleware`
+ --> $WORKSPACE/crates/poring/src/fluent.rs
+  |
+  |     pub fn middleware<M, Args>(mut self, middleware: M) -> Self
+  |            ---------- required by a bound in this associated function
+  |     where
+  |         M: crate::middleware::Middleware<Args, S>,
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Poring::<S, Au>::middleware`

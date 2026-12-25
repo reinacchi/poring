@@ -45,6 +45,8 @@ pub enum Stage {
     BodyGate,
     /// Before hook i.
     Before(u8),
+    /// Fluent middleware i.
+    Middleware(u8),
     /// Extractor i.
     Extract(u8),
     /// Validation of extractor i.
@@ -59,7 +61,7 @@ pub enum Stage {
     After(u8),
     /// Response mapping.
     Respond,
-    /// Hook short-circuit.
+    /// Hook or middleware short-circuit.
     ShortCircuit,
     /// Extractor rejection.
     Reject,
@@ -115,6 +117,7 @@ impl fmt::Display for NodeId<'_> {
             Stage::Csrf => f.write_str(stage::CSRF),
             Stage::BodyGate => f.write_str(stage::BODY_GATE),
             Stage::Before(i) => write!(f, "{}.{i}", stage::BEFORE),
+            Stage::Middleware(i) => write!(f, "{}.{i}", stage::MIDDLEWARE),
             Stage::Extract(i) => write!(f, "{}.{i}", stage::EXTRACT),
             Stage::Validate(i) => write!(f, "{}.{i}", stage::VALIDATE),
             Stage::Annotation(i) => write!(f, "{}.{i}", stage::ANNOTATION),

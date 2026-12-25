@@ -115,3 +115,7 @@ required-features = ["websocket"]
 name = "websocket_production"
 path = "websocket_production.rs"
 required-features = ["json", "websocket"]
+
+[[example]]
+name = "middleware"
+path = "middleware.rs"

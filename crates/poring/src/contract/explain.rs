@@ -116,6 +116,9 @@ pub fn explain(manifest: &Manifest, query: &str) -> Option<String> {
     for h in &r.hooks.before {
         let _ = writeln!(o, "- before ({}): `{}`", h.scope, h.name);
     }
+    for h in &r.hooks.middleware {
+        let _ = writeln!(o, "- middleware ({}): `{}`", h.scope, h.name);
+    }
     for e in &r.extractors {
         let _ = writeln!(
             o,

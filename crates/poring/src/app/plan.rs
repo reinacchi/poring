@@ -136,6 +136,28 @@ fn check_path_extractor(e: &ExtractorDesc, params: &[String]) -> Result<(), Stri
     Ok(())
 }
 
+/// Finds middleware arguments that would fail every request of a route. Optional ones are
+/// fine: they are `None` there.
+fn check_middleware(
+    extractors: &[ExtractorDesc],
+    params: &[String],
+    authenticated: bool,
+) -> Result<(), String> {
+    for e in extractors {
+        if crate::handler::pretty_type_name(e.ty).starts_with("Option<") {
+            continue;
+        }
+        if e.uses_principal && !authenticated {
+            return Err(
+                "extracts a Principal, but the route is not authenticated; use Option<Principal<_>>"
+                    .into(),
+            );
+        }
+        check_path_extractor(e, params)?;
+    }
+    Ok(())
+}
+
 /// Assigns bucket scope IDs. A scope is the unit of bucket sharing: one per route for
 /// route-scoped limits, one per declaring group or app for shared limits, and one for the
 /// app ceiling. IDs are dense, assigned in registration order and never derived from
@@ -380,11 +402,27 @@ pub(super) fn plan<A: AppSpec>(
             .extractors
             .iter()
             .any(|e| e.kind == ExtractorKind::WebSocket);
+        let group_hooks = gi.map(|g| &native.groups[g].hooks);
+        for m in native
+            .hooks
+            .middleware
+            .iter()
+            .chain(group_hooks.into_iter().flat_map(|h| &h.middleware))
+        {
+            check_middleware(&m.extractors, &params, policy.auth_required)
+                .map_err(|e| route_err(format!("middleware `{}`: {e}", m.name)))?;
+        }
         let id = crate::contract::route_id(r.method.as_str(), &path);
         let group_label = gi.map(|g| format!("fluent#{g}"));
         let rate = scopes.route_rate(&policy, &id, group_label.as_deref());
-        let group_hooks = gi.map(|g| &native.groups[g].hooks);
         let mut hooks = HookSet::default();
+        hooks
+            .middleware
+            .extend(hook_entries(native.hooks.middleware_names(), "global"));
+        hooks.middleware.extend(hook_entries(
+            group_hooks.into_iter().flat_map(Hooks::middleware_names),
+            "group",
+        ));
         hooks
             .before
             .extend(hook_entries(app.before.iter().copied(), "global"));
@@ -503,6 +541,7 @@ pub(super) fn plan<A: AppSpec>(
     let mut global_hooks = HookSet {
         before: hook_entries(app.before.iter().copied(), "global"),
         after: hook_entries(native_after.iter().copied(), "global"),
+        middleware: hook_entries(native.hooks.middleware_names(), "global"),
     };
     global_hooks
         .before

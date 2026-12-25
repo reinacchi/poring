@@ -161,6 +161,10 @@ required-features = ["json", "websocket"]
 name = "shutdown"
 
 [[test]]
+# Async middleware. The flow, Tower and WebSocket cases run when those features are on.
+name = "middleware"
+
+[[test]]
 # Tower layers and mounted services. The OpenAPI and WebSocket cases run when those features
 # are on.
 name = "tower"
