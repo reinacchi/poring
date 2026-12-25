@@ -156,6 +156,74 @@ async fn idle_and_finished_connections_shut_down_promptly() {
     );
 }
 
+/// Docker, Kubernetes and systemd stop a process with `SIGTERM`: `listen` must finish the
+/// request in flight and return instead of dying with it.
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_drains_in_flight_requests_and_ends_listen() {
+    let addr = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let app = Poring::new().get("/wait", {
+        let (started, release) = (started.clone(), release.clone());
+        move || {
+            let (started, release) = (started.clone(), release.clone());
+            async move {
+                started.notify_one();
+                release.notified().await;
+                "drained"
+            }
+        }
+    });
+    let listening = tokio::spawn(app.listen(addr));
+    let start = Instant::now();
+    let mut s = loop {
+        match tokio::net::TcpStream::connect(addr).await {
+            Ok(s) => break s,
+            Err(e) => assert!(start.elapsed() < BOUND, "server did not start: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    s.write_all(format!("GET /wait HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(BOUND, started.notified())
+        .await
+        .expect("the request reaches the handler");
+
+    let killed = std::process::Command::new("sh")
+        .args(["-c", &format!("kill -TERM {}", std::process::id())])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    // The listener closes, while the request in flight is still running.
+    let start = Instant::now();
+    while tokio::net::TcpStream::connect(addr).await.is_ok() {
+        assert!(start.elapsed() < BOUND, "still accepting after SIGTERM");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!listening.is_finished(), "waits for the request in flight");
+    release.notify_one();
+
+    let mut res = String::new();
+    tokio::time::timeout(BOUND, s.read_to_string(&mut res))
+        .await
+        .expect("the connection closes after its response")
+        .unwrap();
+    assert!(
+        res.starts_with("HTTP/1.1 200") && res.ends_with("drained"),
+        "{res}"
+    );
+    tokio::time::timeout(BOUND, listening)
+        .await
+        .expect("listen returns")
+        .unwrap()
+        .unwrap();
+}
+
 #[cfg(feature = "http2")]
 #[tokio::test]
 async fn http2_stream_tasks_are_cancelled_at_shutdown() {

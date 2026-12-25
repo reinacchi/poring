@@ -203,6 +203,39 @@ impl<A: AppSpec> App<A> {
     }
 }
 
+/// Completes on Ctrl-C or `SIGTERM`. The `SIGTERM` handler is installed by the call
+/// itself, not by the first poll, so a signal that arrives in between is not lost.
+///
+/// If a signal cannot be registered the server keeps running without it. The process can
+/// still be terminated.
+#[cfg(unix)]
+pub(super) fn stop_signal() -> impl Future<Output = ()> + Send {
+    let term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .inspect_err(|e| tracing::warn!(error = %e, "cannot listen for SIGTERM"));
+    async move {
+        match term {
+            Ok(mut term) => tokio::select! {
+                () = ctrl_c() => {}
+                _ = term.recv() => {}
+            },
+            Err(_) => ctrl_c().await,
+        }
+    }
+}
+
+/// Completes on Ctrl-C.
+#[cfg(not(unix))]
+pub(super) async fn stop_signal() {
+    ctrl_c().await;
+}
+
+/// Completes on Ctrl-C, or never if it cannot be registered.
+async fn ctrl_c() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// How accepted connections are wrapped.
 #[derive(Clone)]
 enum Transport {

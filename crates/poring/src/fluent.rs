@@ -259,14 +259,15 @@ impl<S: Send + Sync + 'static, Au: Authenticator> Poring<S, Au> {
         App::from_parts(self.state, self.auth, self.cfg, level)
     }
 
-    /// Builds the app and serves it on `addr` until Ctrl-C, then drains in-flight
-    /// requests. Use from async code (for example under `#[tokio::main]`).
+    /// Builds the app and serves it on `addr` until Ctrl-C (or `SIGTERM` on Unix), then
+    /// drains in-flight requests. Use from async code (for example under `#[tokio::main]`).
     pub async fn listen(self, addr: impl tokio::net::ToSocketAddrs) -> Result<(), StartupError> {
         self.build()?.listen(addr).await
     }
 
     /// Builds the app, starts a multi-threaded Tokio runtime and serves on `addr` until
-    /// Ctrl-C. For a synchronous `main`.
+    /// Ctrl-C (or `SIGTERM` on Unix), then drains in-flight requests. For a synchronous
+    /// `main`.
     ///
     /// Returns [`StartupError::NestedRuntime`] instead of panicking when called from
     /// inside a Tokio runtime. Use [`listen`](Poring::listen) there.

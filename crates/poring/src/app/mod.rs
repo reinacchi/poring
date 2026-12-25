@@ -598,7 +598,8 @@ impl<A: AppSpec, St, Au> Builder<A, St, Au> {
         )
     }
 
-    /// Builds and serves on `addr` until Ctrl-C, then drains gracefully.
+    /// Builds and serves on `addr` until Ctrl-C (or `SIGTERM` on Unix), then drains
+    /// gracefully.
     pub async fn listen(self, addr: impl tokio::net::ToSocketAddrs) -> Result<(), StartupError>
     where
         St: StateReady<A::State>,
@@ -731,18 +732,12 @@ impl<A: AppSpec> App<A> {
         self.inner.ws_counters.snapshot()
     }
 
-    /// Serves on `addr` until Ctrl-C, then drains gracefully.
+    /// Serves on `addr` until Ctrl-C or, on Unix, `SIGTERM` (what Docker, Kubernetes and
+    /// systemd send to stop a process), then drains gracefully.
     pub async fn listen(self, addr: impl tokio::net::ToSocketAddrs) -> Result<(), StartupError> {
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(app = %self.inner.name, addr = ?listener.local_addr().ok(), "poring listening");
-        self.serve(listener, async {
-            // If signal registration fails we keep serving. Shutdown can still happen
-            // through process termination.
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        })
-        .await?;
+        self.serve(listener, server::stop_signal()).await?;
         Ok(())
     }
 
