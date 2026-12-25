@@ -4,8 +4,8 @@
 //! registered by an abort handle that is removed **the moment the task ends** (completed,
 //! panicked or cancelled), so finished tasks never accumulate, with no reaper task and no
 //! polling. A `watch` channel carries the live count, so shutdown can wait for the set to
-//! drain and then abort what is left. Panics are caught at the task boundary and reported
-//! through an optional hook instead of being lost in a dropped `JoinHandle`.
+//! drain and then abort what is left. A panic ends only its own task and is reported through
+//! the optional hook instead of being lost in a dropped `JoinHandle`.
 //!
 //! Used for TCP/TLS connection tasks, for the HTTP/2 stream tasks of each connection, and
 //! for WebSocket sessions.
@@ -112,19 +112,29 @@ impl TaskTracker {
             inner: self.inner.clone(),
             id,
         };
-        let task = async move {
-            // Dropped with the future: on completion, on panic and on abort (even before
-            // the first poll, since an unresumed async block drops its captures).
-            let entry = entry;
-            if CatchUnwind(Box::pin(fut)).await.is_err()
-                && let Some(hook) = &entry.inner.on_panic
-            {
-                hook();
-            }
-        };
+        // `entry` is dropped with the task's future: on completion, on panic and on abort
+        // (even before the first poll, since an unresumed async block drops its captures).
+        //
         // Spawned without holding the lock: on a runtime that is shutting down Tokio drops
         // the task inside `spawn`, and the entry's removal takes the lock.
-        let handle = tokio::spawn(task).abort_handle();
+        let handle = if self.inner.on_panic.is_some() {
+            tokio::spawn(async move {
+                let entry = entry;
+                if CatchUnwind(Box::pin(fut)).await.is_err()
+                    && let Some(hook) = &entry.inner.on_panic
+                {
+                    hook();
+                }
+            })
+        } else {
+            // Nobody to report to: Tokio contains the panic itself, which saves boxing the
+            // future (this path runs once per HTTP/2 stream).
+            tokio::spawn(async move {
+                let _entry = entry;
+                fut.await;
+            })
+        }
+        .abort_handle();
         let mut st = lock(&self.inner.state);
         let aborted = st.aborted;
         match st.tasks.get_mut(&id) {
@@ -238,6 +248,18 @@ mod tests {
             .expect("drains");
         assert_eq!(n.load(Ordering::SeqCst), 1);
         assert_eq!(t.registered(), 0);
+    }
+
+    /// Without a hook the panic is contained by Tokio. The entry must still be removed.
+    #[tokio::test]
+    async fn panics_without_a_hook_release_their_entry() {
+        let t = TaskTracker::new();
+        t.spawn(async { panic!("boom") });
+        tokio::time::timeout(Duration::from_secs(5), t.wait_idle())
+            .await
+            .expect("drains");
+        assert_eq!(t.registered(), 0);
+        assert!(t.spawn(async {}), "the tracker still accepts work");
     }
 
     #[tokio::test]

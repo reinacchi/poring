@@ -270,16 +270,19 @@ async fn serve_conn<A: AppSpec, S>(
             status = tracing::field::Empty,
             request_id = tracing::field::Empty,
         );
-        tracing::Instrument::instrument(
-            async move {
-                Ok::<_, Infallible>(
-                    app.inner
-                        .handle(req.map(ReqBody::Incoming), Some(peer))
-                        .await,
-                )
-            },
-            span,
-        )
+        let handle = async move {
+            Ok::<_, Infallible>(
+                app.inner
+                    .handle(req.map(ReqBody::Incoming), Some(peer))
+                    .await,
+            )
+        };
+        // The request future is several KiB. HTTP/1.1 polls it in place, but every HTTP/2
+        // stream moves it through hyper, the executor and the spawned task, so there it is
+        // boxed once and only a pointer moves.
+        #[cfg(feature = "http2")]
+        let handle = Box::pin(handle);
+        tracing::Instrument::instrument(handle, span)
     });
     #[cfg(not(feature = "http2"))]
     let conn = {
